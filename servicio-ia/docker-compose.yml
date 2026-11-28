@@ -1,0 +1,128 @@
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: ia_gateway
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./frontend:/usr/share/nginx/html:ro
+    depends_on:
+      - upload-service
+    networks:
+      - public-network
+      - service-network
+
+  upload-service:
+    build: ./upload-service
+    container_name: ia_upload_service
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - service-network
+      - data-network
+
+  ai-worker:
+    build: ./ai-worker
+    container_name: ia_worker
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - service-network
+      - data-network
+
+  notification-worker:
+    build: ./notification-worker
+    container_name: ia_notification_worker
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - service-network
+      - data-network
+
+  minio:
+    image: pgsty/silo:latest
+    container_name: ia_minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_videos:/data
+    networks:
+      - data-network
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: ia_rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - data-network
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: ia_postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pg_evaluaciones:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - data-network
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: ia_mailpit
+    ports:
+      - "8025:8025"
+    networks:
+      - data-network
+
+networks:
+  public-network:
+    driver: bridge
+  service-network:
+    driver: bridge
+  data-network:
+    driver: bridge
+
+volumes:
+  minio_videos:
+  rabbitmq_data:
+  pg_evaluaciones:

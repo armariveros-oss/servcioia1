@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Evaluación de Actitud en el Servicio - IA</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 680px; margin: 40px auto; padding: 0 20px; background: #f8fafc; color: #1e293b; }
+    .card { background: white; padding: 24px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); }
+    video { width: 100%; border-radius: 8px; background: #0f172a; margin: 12px 0; }
+    input { width: 100%; padding: 10px; margin: 8px 0 16px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; }
+    button { padding: 10px 18px; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; margin-right: 8px; }
+    .btn-primary { background: #2563eb; color: white; }
+    .btn-danger { background: #dc2626; color: white; }
+    .btn-success { background: #16a34a; color: white; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #timer { font-size: 1.2rem; font-weight: bold; color: #dc2626; margin: 8px 0; }
+    #status { margin-top: 16px; padding: 12px; border-radius: 6px; background: #f1f5f9; display: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Evaluador de Actitud en el Servicio</h2>
+    <p>Graba un saludo de atención al cliente (ideal: <strong>30 a 40 segundos</strong>, máximo 60 segundos).</p>
+
+    <label for="email">Correo electrónico para recibir la calificación:</label>
+    <input type="email" id="email" placeholder="estudiante@universidad.edu.co" required />
+
+    <video id="preview" autoplay muted playsinline></video>
+    <div id="timer">Tiempo: 00s / 60s</div>
+
+    <div>
+      <button id="btnStart" class="btn-primary">Iniciar Cámara y Grabar</button>
+      <button id="btnStop" class="btn-danger" disabled>Detener Grabación</button>
+      <button id="btnUpload" class="btn-success" disabled>Enviar para Análisis IA</button>
+    </div>
+
+    <div id="status"></div>
+  </div>
+
+  <script>
+    let mediaRecorder, recordedChunks = [], timerInterval, seconds = 0, videoBlob = null;
+    const preview = document.getElementById('preview');
+    const timerEl = document.getElementById('timer');
+    const statusEl = document.getElementById('status');
+    const btnStart = document.getElementById('btnStart');
+    const btnStop = document.getElementById('btnStop');
+    const btnUpload = document.getElementById('btnUpload');
+
+    btnStart.onclick = async () => {
+      recordedChunks = [];
+      videoBlob = null;
+      seconds = 0;
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      preview.srcObject = stream;
+      preview.muted = true;
+      preview.play();
+
+      mediaRecorder = new MediaRecorder(stream);
+      mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+      mediaRecorder.onstop = () => {
+        stream.getTracks().forEach(t => t.stop());
+        videoBlob = new Blob(recordedChunks, { type: 'video/webm' });
+        preview.srcObject = null;
+        preview.src = URL.createObjectURL(videoBlob);
+        preview.muted = false;
+        btnUpload.disabled = false;
+      };
+
+      mediaRecorder.start();
+      btnStart.disabled = true;
+      btnStop.disabled = false;
+      btnUpload.disabled = true;
+
+      timerInterval = setInterval(() => {
+        seconds++;
+        timerEl.textContent = `Tiempo: ${String(seconds).padStart(2, '0')}s / 60s`;
+        if (seconds >= 60) btnStop.click();
+      }, 1000);
+    };
+
+    btnStop.onclick = () => {
+      clearInterval(timerInterval);
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+      btnStart.disabled = false;
+      btnStop.disabled = true;
+    };
+
+    btnUpload.onclick = async () => {
+      const email = document.getElementById('email').value.trim();
+      if (!email || !videoBlob) return alert('Ingresa tu correo y graba un video primero.');
+
+      btnUpload.disabled = true;
+      statusEl.style.display = 'block';
+      statusEl.innerHTML = 'Autenticando y subiendo video de forma asíncrona...';
+
+      const authRes = await fetch('/api/auth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+      const { token } = await authRes.json();
+
+      const formData = new FormData();
+      formData.append('video', videoBlob, 'saludo.webm');
+
+      const uploadRes = await fetch('/api/videos/upload', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}` },
+        body: formData
+      });
+      const data = await uploadRes.json();
+
+      if (!uploadRes.ok) {
+        statusEl.innerHTML = `<strong>Error:</strong> ${data.error}`;
+        btnUpload.disabled = false;
+        return;
+      }
+
+      statusEl.innerHTML = `<strong>${data.mensaje}</strong><br>ID: <code>${data.video_id}</code><br>Estado actual: <strong>${data.estado}</strong> (monitoreando...)`;
+
+      const poll = setInterval(async () => {
+        const check = await fetch(`/api/videos/${data.video_id}`);
+        const info = await check.json();
+        if (info.estado === 'COMPLETADO') {
+          clearInterval(poll);
+          statusEl.innerHTML = `
+            <strong>¡Análisis Completado y Correo Enviado!</strong><br>
+            Calificación: <strong>${info.resultado.calificacion_general}/10</strong><br>
+            Resumen: ${info.resultado.resumen}<br>
+            <em>Revisa la bandeja de correo en http://localhost:8025</em>
+          `;
+        } else if (info.estado === 'ERROR') {
+          clearInterval(poll);
+          statusEl.innerHTML = '<strong>Ocurrió un error en el análisis IA. Revisa logs del ai-worker.</strong>';
+        }
+      }, 4000);
+    };
+  </script>
+</body>
+</html>
